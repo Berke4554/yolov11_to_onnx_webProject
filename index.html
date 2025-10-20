@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>YOLOv11 ONNX Nesne Tespiti</title>
+    <!-- ONNX Runtime Web kütüphanesini CDN'den yüklüyoruz -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.14.0/ort.min.js"></script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="container">
+      <h1>🎯 YOLOv11 ONNX Nesne Tespiti</h1>
+      <p class="subtitle">ONNX Runtime Web ile Gerçek Zamanlı Nesne Tanıma</p>
+
+      <!-- Model yükleme durumu göstergesi -->
+      <div id="status" class="status loading">⏳ Model yükleniyor...</div>
+
+      <!-- Resim yükleme alanı -->
+      <div class="upload-section">
+        <div class="file-input-wrapper">
+          <input type="file" id="imageInput" accept="image/*" disabled />
+          <label
+            for="imageInput"
+            class="file-input-label disabled"
+            id="uploadLabel"
+          >
+            📁 Model yükleniyor, lütfen bekleyin...
+          </label>
+        </div>
+      </div>
+
+      <!-- Canvas - tespit edilen nesnelerin çizileceği alan -->
+      <div class="canvas-container" id="canvasContainer">
+        <canvas id="imageCanvas"></canvas>
+      </div>
+
+      <!-- Tespit bilgileri -->
+      <div class="detection-info" id="detectionInfo">
+        <span class="detection-count" id="detectionCount"
+          >0 nesne tespit edildi</span
+        >
+        <div class="processing-time" id="processingTime"></div>
+      </div>
+
+      <!-- Bilgi kutusu -->
+      <div class="info-box">
+        <h3>📋 Nasıl Kullanılır?</h3>
+        <ul>
+          <li>Model yüklenene kadar bekleyin (sadece ilk seferde)</li>
+          <li>"Resim Seç" butonuna tıklayın</li>
+          <li>Bir resim seçin (JPG, PNG vb.)</li>
+          <li>Tespit edilen nesneler otomatik olarak işaretlenecek</li>
+        </ul>
+      </div>
+    </div>
+
+    <script>
+      // Global değişkenler
+      let session; // ONNX Runtime session
+      const canvas = document.getElementById("imageCanvas");
+      const ctx = canvas.getContext("2d");
+      const imageInput = document.getElementById("imageInput");
+      const statusDiv = document.getElementById("status");
+      const uploadLabel = document.getElementById("uploadLabel");
+      const canvasContainer = document.getElementById("canvasContainer");
+      const detectionInfo = document.getElementById("detectionInfo");
+      const detectionCount = document.getElementById("detectionCount");
+      const processingTime = document.getElementById("processingTime");
+
+      // COCO veri setindeki sınıf isimleri (80 sınıf)
+      const classNames = [
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "airplane",
+        "bus",
+        "train",
+        "truck",
+        "boat",
+        "traffic light",
+        "fire hydrant",
+        "stop sign",
+        "parking meter",
+        "bench",
+        "bird",
+        "cat",
+        "dog",
+        "horse",
+        "sheep",
+        "cow",
+        "elephant",
+        "bear",
+        "zebra",
+        "giraffe",
+        "backpack",
+        "umbrella",
+        "handbag",
+        "tie",
+        "suitcase",
+        "frisbee",
+        "skis",
+        "snowboard",
+        "sports ball",
+        "kite",
+        "baseball bat",
+        "baseball glove",
+        "skateboard",
+        "surfboard",
+        "tennis racket",
+        "bottle",
+        "wine glass",
+        "cup",
+        "fork",
+        "knife",
+        "spoon",
+        "bowl",
+        "banana",
+        "apple",
+        "sandwich",
+        "orange",
+        "broccoli",
+        "carrot",
+        "hot dog",
+        "pizza",
+        "donut",
+        "cake",
+        "chair",
+        "couch",
+        "potted plant",
+        "bed",
+        "dining table",
+        "toilet",
+        "tv",
+        "laptop",
+        "mouse",
+        "remote",
+        "keyboard",
+        "cell phone",
+        "microwave",
+        "oven",
+        "toaster",
+        "sink",
+        "refrigerator",
+        "book",
+        "clock",
+        "vase",
+        "scissors",
+        "teddy bear",
+        "hair drier",
+        "toothbrush",
+      ];
+
+      // Her sınıf için farklı renk
+      const colors = generateColors(classNames.length);
+
+      /**
+       * Renk paleti oluşturma fonksiyonu
+       */
+      function generateColors(numColors) {
+        const colors = [];
+        for (let i = 0; i < numColors; i++) {
+          const hue = (i * 137.508) % 360;
+          colors.push(`hsl(${hue}, 70%, 50%)`);
+        }
+        return colors;
+      }
+
+      /**
+       * ONNX modelini yükleme fonksiyonu
+       * ÖNEMLİ: "yolo11n.onnx" dosyasını HTML ile aynı dizine koyun
+       */
+      async function loadModel() {
+        try {
+          statusDiv.className = "status loading";
+          statusDiv.textContent = "⏳ ONNX modeli yükleniyor...";
+
+          // ONNX modelini yükle
+          // DİKKAT: Model dosyanızın yolunu buraya yazın
+          session = await ort.InferenceSession.create("./yolo11n.onnx");
+
+          // Model bilgilerini göster
+          console.log("✅ Model başarıyla yüklendi!");
+          console.log("Model input names:", session.inputNames);
+          console.log("Model output names:", session.outputNames);
+
+          statusDiv.className = "status ready";
+          statusDiv.textContent =
+            "✅ Model hazır! Artık resim yükleyebilirsiniz.";
+
+          // Input'u aktif et
+          imageInput.disabled = false;
+          uploadLabel.classList.remove("disabled");
+          uploadLabel.textContent = "📁 Resim Seç ve Nesneleri Tespit Et";
+        } catch (error) {
+          console.error("Model yükleme hatası:", error);
+          statusDiv.className = "status error";
+          statusDiv.innerHTML = `
+                    ❌ Model yüklenemedi!<br>
+                    <small>Hata: ${error.message}</small><br>
+                    <small style="margin-top: 10px; display: block;">
+                        <strong>Çözüm:</strong> 
+                        1. Colab'da modelinizi ONNX'e dönüştürün<br>
+                        2. "yolo11n.onnx" dosyasını indirin<br>
+                        3. HTML ile aynı klasöre koyun<br>
+                        4. HTTP sunucusu ile çalıştırın (python -m http.server)
+                    </small>
+                `;
+        }
+      }
+
+      /**
+       * Resim seçildiğinde tetiklenen fonksiyon
+       */
+      imageInput.addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const img = new Image();
+        const reader = new FileReader();
+
+        reader.onload = (event) => {
+          img.src = event.target.result;
+        };
+
+        img.onload = async () => {
+          // Canvas boyutunu ayarla
+          canvas.width = img.width;
+          canvas.height = img.height;
+
+          // Resmi çiz
+          ctx.drawImage(img, 0, 0);
+
+          // Canvas'ı göster
+          canvasContainer.classList.add("active");
+
+          // Nesne tespiti yap
+          await detectObjects(img);
+        };
+
+        reader.readAsDataURL(file);
+      });
+
+      /**
+       * Resmi model için hazırlama fonksiyonu
+       * @param {HTMLImageElement} img - Kaynak resim
+       * @returns {Object} {input: Float32Array, imgWidth: number, imgHeight: number}
+       */
+      function prepareInput(img) {
+        const modelSize = 640; // YOLOv11 input boyutu
+
+        // Geçici canvas oluştur
+        const tempCanvas = document.createElement("canvas");
+        tempCanvas.width = modelSize;
+        tempCanvas.height = modelSize;
+        const tempCtx = tempCanvas.getContext("2d");
+
+        // Resmi 640x640'a yeniden boyutlandır (letterbox padding ile)
+        const scale = Math.min(modelSize / img.width, modelSize / img.height);
+        const scaledWidth = img.width * scale;
+        const scaledHeight = img.height * scale;
+        const xOffset = (modelSize - scaledWidth) / 2;
+        const yOffset = (modelSize - scaledHeight) / 2;
+
+        // Siyah arka plan
+        tempCtx.fillStyle = "#000000";
+        tempCtx.fillRect(0, 0, modelSize, modelSize);
+
+        // Resmi ortala ve çiz
+        tempCtx.drawImage(img, xOffset, yOffset, scaledWidth, scaledHeight);
+
+        // Piksel verilerini al
+        const imageData = tempCtx.getImageData(0, 0, modelSize, modelSize);
+        const pixels = imageData.data;
+
+        // Float32Array'e dönüştür ve normalize et
+        // ONNX modeli [1, 3, 640, 640] formatında CHW (Channel, Height, Width) bekler
+        const input = new Float32Array(1 * 3 * modelSize * modelSize);
+
+        // RGB kanallarını ayır ve normalize et (0-255 -> 0-1)
+        for (let i = 0; i < pixels.length; i += 4) {
+          const pixelIndex = i / 4;
+          const y = Math.floor(pixelIndex / modelSize);
+          const x = pixelIndex % modelSize;
+
+          // CHW formatında indeksler
+          const rIndex = y * modelSize + x;
+          const gIndex = modelSize * modelSize + y * modelSize + x;
+          const bIndex = 2 * modelSize * modelSize + y * modelSize + x;
+
+          input[rIndex] = pixels[i] / 255.0; // R
+          input[gIndex] = pixels[i + 1] / 255.0; // G
+          input[bIndex] = pixels[i + 2] / 255.0; // B
+        }
+
+        return {
+          input: input,
+          imgWidth: img.width,
+          imgHeight: img.height,
+          scale: scale,
+          xOffset: xOffset,
+          yOffset: yOffset,
+        };
+      }
+
+      /**
+       * Ana nesne tespit fonksiyonu
+       */
+      async function detectObjects(img) {
+        try {
+          statusDiv.className = "status loading";
+          statusDiv.textContent = "🔍 Nesneler tespit ediliyor...";
+
+          const startTime = performance.now();
+
+          // Resmi hazırla
+          const { input, imgWidth, imgHeight, scale, xOffset, yOffset } =
+            prepareInput(img);
+
+          // ONNX modeli için tensor oluştur
+          const tensor = new ort.Tensor("float32", input, [1, 3, 640, 640]);
+
+          // Model çıkarımı (inference)
+          const feeds = {};
+          feeds[session.inputNames[0]] = tensor;
+          const results = await session.run(feeds);
+
+          // Sonuçları al
+          const output = results[session.outputNames[0]];
+
+          // Tespitleri işle
+          const detections = processOutput(
+            output.data,
+            imgWidth,
+            imgHeight,
+            scale,
+            xOffset,
+            yOffset
+          );
+
+          const endTime = performance.now();
+          const processingTimeMs = (endTime - startTime).toFixed(0);
+
+          // Sonuçları çiz
+          drawDetections(img, detections);
+
+          // Bilgileri göster
+          detectionInfo.style.display = "block";
+          detectionCount.textContent = `${detections.length} nesne tespit edildi`;
+          processingTime.textContent = `İşlem süresi: ${processingTimeMs}ms`;
+
+          statusDiv.className = "status ready";
+          statusDiv.textContent = "✅ Tespit tamamlandı!";
+
+          console.log(
+            `✅ ${detections.length} nesne tespit edildi (${processingTimeMs}ms)`
+          );
+        } catch (error) {
+          console.error("Tespit hatası:", error);
+          statusDiv.className = "status error";
+          statusDiv.textContent = "❌ Tespit sırasında hata: " + error.message;
+        }
+      }
+
+      /**
+       * YOLO output'unu işleme fonksiyonu
+       * YOLOv11 output formatı: [1, 84, 8400]
+       * 84 = 4 (bbox) + 80 (class scores)
+       */
+      function processOutput(
+        output,
+        imgWidth,
+        imgHeight,
+        scale,
+        xOffset,
+        yOffset
+      ) {
+        const detections = [];
+        const confThreshold = 0.25; // Güven eşiği
+        const iouThreshold = 0.45; // NMS için IoU eşiği
+
+        // Output shape: [1, 84, 8400]
+        const numDetections = 8400;
+        const numClasses = 80;
+
+        // Her detection için
+        for (let i = 0; i < numDetections; i++) {
+          // Class scores'ları kontrol et (index 4'ten başlar)
+          let maxScore = 0;
+          let maxIndex = 0;
+
+          for (let j = 0; j < numClasses; j++) {
+            const score = output[4 * numDetections + j * numDetections + i];
+            if (score > maxScore) {
+              maxScore = score;
+              maxIndex = j;
+            }
+          }
+
+          // Eşik kontrolü
+          if (maxScore < confThreshold) continue;
+
+          // Bounding box koordinatlarını al (cx, cy, w, h formatında)
+          const cx = output[i];
+          const cy = output[numDetections + i];
+          const w = output[2 * numDetections + i];
+          const h = output[3 * numDetections + i];
+
+          // Letterbox padding'i tersine çevir ve orijinal boyuta dönüştür
+          const x1 = (cx - w / 2 - xOffset) / scale;
+          const y1 = (cy - h / 2 - yOffset) / scale;
+          const x2 = (cx + w / 2 - xOffset) / scale;
+          const y2 = (cy + h / 2 - yOffset) / scale;
+
+          detections.push({
+            x: Math.max(0, x1),
+            y: Math.max(0, y1),
+            width: Math.min(imgWidth, x2) - Math.max(0, x1),
+            height: Math.min(imgHeight, y2) - Math.max(0, y1),
+            confidence: maxScore,
+            classId: maxIndex,
+            className: classNames[maxIndex],
+          });
+        }
+
+        // Non-Maximum Suppression uygula
+        return applyNMS(detections, iouThreshold);
+      }
+
+      /**
+       * Non-Maximum Suppression (NMS) algoritması
+       * Çakışan kutuları temizler
+       */
+      function applyNMS(detections, iouThreshold) {
+        // Confidence'a göre sırala (büyükten küçüğe)
+        detections.sort((a, b) => b.confidence - a.confidence);
+
+        const keep = [];
+        const suppressed = new Set();
+
+        for (let i = 0; i < detections.length; i++) {
+          if (suppressed.has(i)) continue;
+
+          keep.push(detections[i]);
+
+          for (let j = i + 1; j < detections.length; j++) {
+            if (suppressed.has(j)) continue;
+
+            const iou = calculateIoU(detections[i], detections[j]);
+            if (iou > iouThreshold) {
+              suppressed.add(j);
+            }
+          }
+        }
+
+        return keep;
+      }
+
+      /**
+       * IoU (Intersection over Union) hesaplama
+       */
+      function calculateIoU(box1, box2) {
+        const x1 = Math.max(box1.x, box2.x);
+        const y1 = Math.max(box1.y, box2.y);
+        const x2 = Math.min(box1.x + box1.width, box2.x + box2.width);
+        const y2 = Math.min(box1.y + box1.height, box2.y + box2.height);
+
+        const intersection = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+        const area1 = box1.width * box1.height;
+        const area2 = box2.width * box2.height;
+        const union = area1 + area2 - intersection;
+
+        return intersection / union;
+      }
+
+      /**
+       * Tespitleri canvas üzerine çizme
+       */
+      function drawDetections(img, detections) {
+        // Resmi yeniden çiz
+        ctx.drawImage(img, 0, 0);
+
+        // Her tespit için
+        detections.forEach((detection) => {
+          const { x, y, width, height, className, confidence, classId } =
+            detection;
+          const color = colors[classId];
+
+          // Kutu çiz
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.strokeRect(x, y, width, height);
+
+          // Etiket metni
+          const label = `${className} ${(confidence * 100).toFixed(1)}%`;
+          ctx.font = "bold 16px Arial";
+          const textWidth = ctx.measureText(label).width;
+
+          // Etiket arka planı
+          ctx.fillStyle = color;
+          ctx.fillRect(x, y - 25, textWidth + 10, 25);
+
+          // Etiket yazısı
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillText(label, x + 5, y - 7);
+        });
+      }
+
+      // Sayfa yüklendiğinde modeli yükle
+      window.addEventListener("load", () => {
+        console.log("ONNX Runtime version:", ort.version);
+        loadModel();
+      });
+    </script>
+  </body>
+</html>
